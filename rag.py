@@ -9,6 +9,8 @@ Prérequis :
 Usage :
     python3 rag.py ./mes_docs ./instructions.txt                  # mode interactif
     python3 rag.py ./mes_docs ./instructions.txt -q "Ma question"  # une seule question
+
+Paramètres par défaut : config.json. Prompts techniques : prompts/.
 """
 import argparse
 import json
@@ -20,7 +22,47 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-OLLAMA_URL = "http://localhost:11434"
+SCRIPT_DIR = Path(__file__).resolve().parent
+DEFAULT_CONFIG = SCRIPT_DIR / "config.json"
+PROMPT_FILES = ("rewrite_system", "rewrite_user", "context")
+CONFIG_KEYS = (
+    "ollama_url", "keep_alive", "model", "temperature", "num_ctx", "think", "history",
+    "embed_model", "embed_batch", "embed_prefix_document", "embed_prefix_query",
+    "chunk_size", "top_k", "rewrite", "rewrite_temperature", "rewrite_num_predict",
+    "rewrite_history_chars",
+)
+
+OLLAMA_URL = "http://localhost:11434"            # remplacé par config.json au démarrage
+
+
+# ---------------------------------------------------------------- Configuration
+
+def load_config(path):
+    """Lit config.json (paramètres par défaut, surchargeables en ligne de commande)."""
+    path = Path(path)
+    try:
+        cfg = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        sys.exit(f"Fichier de configuration introuvable : {path}")
+    except json.JSONDecodeError as e:
+        sys.exit(f"config.json invalide ({path}) : {e}")
+    missing = [k for k in CONFIG_KEYS if k not in cfg]
+    if missing:
+        sys.exit(f"Clés manquantes dans {path} : {', '.join(missing)}")
+    cfg["prompts_dir"] = path.parent / cfg.get("prompts_dir", "prompts")
+    return cfg
+
+
+def load_prompts(folder):
+    """Charge les prompts techniques (prompts/*.txt) ; les {variables} sont remplies plus tard."""
+    prompts = {}
+    for name in PROMPT_FILES:
+        path = Path(folder) / f"{name}.txt"
+        try:
+            prompts[name] = path.read_text(encoding="utf-8").strip()
+        except FileNotFoundError:
+            sys.exit(f"Prompt introuvable : {path}")
+    return prompts
 
 
 # ---------------------------------------------------------------- API Ollama
@@ -36,7 +78,7 @@ def post(path, payload, stream=False):
     except urllib.error.URLError as e:
         if isinstance(e, urllib.error.HTTPError):
             sys.exit(f"Erreur Ollama ({e.code}) : {e.read().decode(errors='replace')}")
-        sys.exit("Impossible de joindre Ollama sur localhost:11434. Est-il lancé ?")
+        sys.exit(f"Impossible de joindre Ollama sur {OLLAMA_URL}. Est-il lancé ?")
     if stream:
         return resp
     with resp:
@@ -120,18 +162,18 @@ def doc_title(source):
     return " ".join(name.split())
 
 
-def build_index(folder, embed_model, chunk_size):
+def build_index(folder, args):
     folder = Path(folder)
     chunks = []
     for path in sorted(folder.rglob("*.txt")):
         text = path.read_text(encoding="utf-8", errors="replace")
-        for i, c in enumerate(chunk_text(text, chunk_size), 1):
+        for i, c in enumerate(chunk_text(text, args.chunk_size), 1):
             chunks.append({"source": f"{path.relative_to(folder)}#{i}", "text": c})
 
     if not chunks:
         sys.exit(f"Aucun texte trouvé dans les .txt de {folder}")
 
-    batch = 32
+    batch = args.embed_batch
     for start in range(0, len(chunks), batch):
         pct = 100 * start // len(chunks)
         sys.stderr.write(f"\rIndexation : {start}/{len(chunks)} passages ({pct}%)")
@@ -140,8 +182,8 @@ def build_index(folder, embed_model, chunk_size):
         # nomic-embed-text attend ces préfixes pour distinguer documents et requêtes.
         # Le titre du fichier (nettoyé) est ajouté devant chaque passage pour lui redonner son contexte.
         vectors = embed(
-            [f"search_document: {doc_title(c['source'])}\n{c['text']}" for c in part],
-            embed_model,
+            [f"{args.embed_prefix_document}{doc_title(c['source'])}\n{c['text']}" for c in part],
+            args.embed_model,
         )
         for c, v in zip(part, vectors):
             c["vec"] = v
@@ -149,22 +191,22 @@ def build_index(folder, embed_model, chunk_size):
     return chunks
 
 
-def preload(model):
+def preload(model, keep_alive):
     """Charge le LLM en mémoire dès le démarrage, pour ne pas payer ce temps à la 1re question."""
     spinner = Spinner(f"Chargement de {model} en mémoire...").start()
     try:
-        post("/api/generate", {"model": model, "keep_alive": "30m"})
+        post("/api/generate", {"model": model, "keep_alive": keep_alive})
     finally:
         spinner.stop()
 
 
 # ---------------------------------------------------------------- Recherche + génération
 
-def search(index, question, embed_model, top_k):
-    q = embed(["search_query: " + question], embed_model)[0]
+def search(index, question, args):
+    q = embed([args.embed_prefix_query + question], args.embed_model)[0]
     scored = [(sum(a * b for a, b in zip(q, c["vec"])), c) for c in index]
     scored.sort(key=lambda s: s[0], reverse=True)
-    return scored[:top_k]
+    return scored[:args.top_k]
 
 
 def recent_history(history, turns):
@@ -172,33 +214,31 @@ def recent_history(history, turns):
     return history[-2 * turns:] if turns > 0 else []
 
 
-# Prompt système de l'appel de reformulation (distinct de instructions.txt, qui sert à répondre).
-REWRITE_PROMPT = """Tu reformules des questions, tu n'y réponds jamais.
-À partir de l'historique de conversation et de la dernière question, réécris la dernière question pour qu'elle soit compréhensible seule, sans l'historique.
-Remplace les références implicites ("et pour les enfants ?", "les deux", "celui-là", "pareil") par ce qu'elles désignent dans l'historique.
-Si la question est déjà compréhensible seule, recopie-la telle quelle.
-Renvoie uniquement la question reformulée, sur une seule ligne, sans guillemets."""
-
-
 def rewrite_question(question, history, args):
-    """Transforme une question de suivi en question autonome, à l'aide du LLM."""
+    """Transforme une question de suivi en question autonome, à l'aide du LLM.
+    Prompts : prompts/rewrite_system.txt et prompts/rewrite_user.txt."""
+    limit = args.rewrite_history_chars
     lines = []
     for m in recent_history(history, args.history):
         who = "Utilisateur" if m["role"] == "user" else "Assistant"
-        content = m["content"] if len(m["content"]) < 600 else m["content"][:600] + "…"
+        content = m["content"] if len(m["content"]) < limit else m["content"][:limit] + "…"
         lines.append(f"{who} : {content}")
 
     payload = {
         "model": args.model,
         "stream": False,
         "think": False,                          # tâche simple : pas besoin de réflexion
-        "keep_alive": "30m",
+        "keep_alive": args.keep_alive,
         "messages": [
-            {"role": "system", "content": REWRITE_PROMPT},
-            {"role": "user", "content": "Historique :\n" + "\n".join(lines)
-                                        + f"\n\nDernière question : {question}\n\nQuestion reformulée :"},
+            {"role": "system", "content": args.prompts["rewrite_system"]},
+            {"role": "user", "content": args.prompts["rewrite_user"].format(
+                history="\n".join(lines), question=question)},
         ],
-        "options": {"temperature": 0, "num_predict": 120, "num_ctx": args.num_ctx},
+        "options": {
+            "temperature": args.rewrite_temperature,
+            "num_predict": args.rewrite_num_predict,
+            "num_ctx": args.num_ctx,
+        },
     }
     out = post("/api/chat", payload).get("message", {}).get("content", "").strip()
     out = out.splitlines()[0].strip().strip('"«» ') if out else ""
@@ -229,22 +269,18 @@ def ask(question, index, system_prompt, args, history=None):
 
     spinner = Spinner("Recherche dans les documents...").start()
     try:
-        hits = search(index, search_query, args.embed_model, args.top_k)
+        hits = search(index, search_query, args)
     finally:
         spinner.stop()
 
     context = "\n\n".join(f"[source: {c['source']}]\n{c['text']}" for _, c in hits)
-    user_msg = (
-        "Contexte (extraits de documents, chacun précédé de sa source) :\n\n"
-        f"{context}\n\n"
-        f"Question : {question}"
-    )
+    user_msg = args.prompts["context"].format(context=context, question=question)
 
     payload = {
         "model": args.model,
         "stream": True,
         "think": args.think,
-        "keep_alive": "30m",
+        "keep_alive": args.keep_alive,
         # L'historique ne contient que les questions et réponses, pas les anciens contextes :
         # seul le dernier message porte les passages, pour ne pas saturer num_ctx.
         "messages": [{"role": "system", "content": system_prompt}]
@@ -301,27 +337,43 @@ def ask(question, index, system_prompt, args, history=None):
 
 # ---------------------------------------------------------------- Main
 
-def main():
-    p = argparse.ArgumentParser(description="RAG minimal avec Ollama")
+def parse_args():
+    # 1er passage : seulement --config, pour savoir quel fichier fournit les valeurs par défaut.
+    pre = argparse.ArgumentParser(add_help=False)
+    pre.add_argument("--config", default=str(DEFAULT_CONFIG))
+    known, _ = pre.parse_known_args()
+    cfg = load_config(known.config)
+
+    p = argparse.ArgumentParser(description="RAG minimal avec Ollama", parents=[pre])
     p.add_argument("docs", help="dossier contenant les fichiers .txt (sous-dossiers inclus)")
     p.add_argument("instructions", help="fichier .txt contenant le prompt système")
     p.add_argument("-q", "--question", help="poser une seule question puis quitter")
-    p.add_argument("--model", default="qwen3.5:9b")
-    p.add_argument("--embed-model", default="nomic-embed-text")
-    p.add_argument("--top-k", type=int, default=5, help="nombre de passages injectés")
-    p.add_argument("--chunk-size", type=int, default=1200, help="taille des passages (caractères)")
-    p.add_argument("--num-ctx", type=int, default=8192)
-    p.add_argument("--temperature", type=float, default=0.3)
-    p.add_argument("--think", action="store_true", help="activer le mode réflexion")
-    p.add_argument("--history", type=int, default=4,
+    p.add_argument("--model")
+    p.add_argument("--embed-model")
+    p.add_argument("--top-k", type=int, help="nombre de passages injectés")
+    p.add_argument("--chunk-size", type=int, help="taille des passages (caractères)")
+    p.add_argument("--num-ctx", type=int)
+    p.add_argument("--temperature", type=float)
+    p.add_argument("--think", action=argparse.BooleanOptionalAction, help="mode réflexion")
+    p.add_argument("--history", type=int,
                    help="nombre d'échanges précédents gardés en mémoire (0 = aucune mémoire)")
-    p.add_argument("--no-rewrite", dest="rewrite", action="store_false",
-                   help="ne pas reformuler les questions de suivi (plus rapide, moins fiable)")
+    p.add_argument("--rewrite", action=argparse.BooleanOptionalAction,
+                   help="reformuler les questions de suivi (--no-rewrite : plus rapide, moins fiable)")
+    # Les valeurs de config.json servent de défauts ; la ligne de commande a le dernier mot.
+    p.set_defaults(**{k: v for k, v in cfg.items() if k != "prompts_dir"})
     args = p.parse_args()
+    args.prompts = load_prompts(cfg["prompts_dir"])
+    return args
+
+
+def main():
+    global OLLAMA_URL
+    args = parse_args()
+    OLLAMA_URL = args.ollama_url.rstrip("/")
 
     system_prompt = Path(args.instructions).read_text(encoding="utf-8").strip()
-    index = build_index(args.docs, args.embed_model, args.chunk_size)
-    preload(args.model)
+    index = build_index(args.docs, args)
+    preload(args.model, args.keep_alive)
 
     if args.question:
         ask(args.question, index, system_prompt, args)

@@ -1,0 +1,6 @@
+Historique :
+{history}
+
+Dernière question : {question}
+
+Question reformulée :

@@ -28,12 +28,24 @@ En mode interactif :
 - une ligne vide ou `Ctrl+D` quitte ;
 - `Ctrl+C` interrompt la réponse en cours.
 
-Le dossier `docs/` n'est pas versionné : mets-y tes propres fichiers `.txt` (sous-dossiers acceptés).
+Le dossier `docs/` contient un exemple (tarifs de piscine). Ajoute-y tes propres fichiers `.txt` (sous-dossiers acceptés).
+
+## Organisation
+
+```
+rag.py              le script
+config.json         paramètres par défaut (modèles, top-k, température, URL d'Ollama…)
+instructions.txt    prompt système de la réponse (passé en argument)
+prompts/            prompts techniques : reformulation et mise en forme du contexte
+docs/               documents à indexer
+```
+
+Pour changer un réglage durablement, modifie `config.json`. Pour un essai ponctuel, passe l'option en ligne de commande : elle l'emporte sur `config.json`. Un autre fichier de configuration peut être choisi avec `--config chemin.json`.
 
 ## Fonctionnement
 
 1. **Indexation** : lecture récursive des `.txt`, découpage en passages d'environ 1200 caractères qui respectent les paragraphes, chacun tagué `fichier.txt#N`. Le titre du fichier est ajouté devant chaque passage, puis le tout est vectorisé avec `nomic-embed-text` (préfixes `search_document:` / `search_query:`).
-2. **Reformulation** : une question de suivi (« et en annuel ? ») est réécrite en question autonome par un appel LLM séparé, et affichée sous la forme `↳ Question comprise : …`.
+2. **Reformulation** : une question de suivi (« et en annuel ? ») est réécrite en question autonome par un appel LLM séparé (prompts dans `prompts/rewrite_*.txt`), et affichée sous la forme `↳ Question comprise : …`.
 3. **Recherche** : similarité cosinus (produit scalaire entre vecteurs normalisés) et sélection des 5 meilleurs passages.
 4. **Génération** : le prompt système vient de `instructions.txt`. Les passages sont injectés avec leur `[source: …]` dans le dernier message, avec les 4 derniers échanges en mémoire.
 
@@ -43,8 +55,11 @@ Après chaque réponse, le script affiche les sources avec leur score, puis les 
 
 ## Options
 
+Les défauts ci-dessous sont ceux de `config.json`, qui contient aussi des réglages plus techniques : préfixes d'embedding, taille des lots, `keep_alive`, paramètres de la reformulation.
+
 | Option | Défaut | Rôle |
 |---|---|---|
+| `--config` | `config.json` | fichier de paramètres à utiliser |
 | `-q`, `--question` | — | poser une seule question puis quitter |
 | `--model` | `qwen3.5:9b` | modèle de génération |
 | `--embed-model` | `nomic-embed-text` | modèle d'embeddings |
@@ -52,9 +67,9 @@ Après chaque réponse, le script affiche les sources avec leur score, puis les 
 | `--chunk-size` | `1200` | taille des passages (caractères) |
 | `--num-ctx` | `8192` | taille de la fenêtre de contexte |
 | `--temperature` | `0.3` | température de génération |
-| `--think` | désactivé | active le mode réflexion du modèle |
+| `--think` / `--no-think` | désactivé | mode réflexion du modèle |
 | `--history` | `4` | échanges gardés en mémoire (0 = aucun) |
-| `--no-rewrite` | — | désactive la reformulation des questions de suivi |
+| `--rewrite` / `--no-rewrite` | activé | reformulation des questions de suivi |
 
 ## Pistes
 

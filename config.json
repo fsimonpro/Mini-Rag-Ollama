@@ -1,0 +1,24 @@
+{
+  "ollama_url": "http://localhost:11434",
+  "keep_alive": "30m",
+
+  "model": "qwen3.5:9b",
+  "temperature": 0.3,
+  "num_ctx": 8192,
+  "think": false,
+  "history": 4,
+
+  "embed_model": "nomic-embed-text",
+  "embed_batch": 32,
+  "embed_prefix_document": "search_document: ",
+  "embed_prefix_query": "search_query: ",
+  "chunk_size": 1200,
+  "top_k": 5,
+
+  "rewrite": true,
+  "rewrite_temperature": 0,
+  "rewrite_num_predict": 120,
+  "rewrite_history_chars": 600,
+
+  "prompts_dir": "prompts"
+}
