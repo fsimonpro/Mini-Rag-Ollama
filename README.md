@@ -45,7 +45,7 @@ Pour changer un réglage durablement, modifie `config.json`. Pour un essai ponct
 ## Fonctionnement
 
 1. **Indexation** : lecture récursive des `.txt`, découpage en passages d'environ 1200 caractères qui respectent les paragraphes, chacun tagué `fichier.txt#N`. Le titre du fichier est ajouté devant chaque passage, puis le tout est vectorisé avec `nomic-embed-text` (préfixes `search_document:` / `search_query:`).
-2. **Reformulation** : une question de suivi (« et en annuel ? ») est réécrite en question autonome par un appel LLM séparé (prompts dans `prompts/rewrite_*.txt`), et affichée sous la forme `↳ Question comprise : …`.
+2. **Reformulation** : une question de suivi (« et en annuel ? ») est réécrite en question autonome par un appel LLM séparé (prompts dans `prompts/rewrite_*.txt`), et affichée sous la forme `↳ Question comprise : …`. Cette reformulation sert à la **recherche**. Le modèle qui répond reçoit ta question d'origine, avec la reformulation à titre indicatif, et l'historique ne garde que tes questions d'origine : une mauvaise reformulation ne se propage donc pas.
 3. **Recherche** : similarité cosinus (produit scalaire entre vecteurs normalisés) et sélection des 5 meilleurs passages.
 4. **Génération** : le prompt système vient de `instructions.txt`. Les passages sont injectés avec leur `[source: …]` dans le dernier message, avec les 4 derniers échanges en mémoire.
 

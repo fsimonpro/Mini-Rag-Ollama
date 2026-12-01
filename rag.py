@@ -24,7 +24,7 @@ from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 DEFAULT_CONFIG = SCRIPT_DIR / "config.json"
-PROMPT_FILES = ("rewrite_system", "rewrite_user", "context")
+PROMPT_FILES = ("rewrite_system", "rewrite_user", "context", "interpretation")
 CONFIG_KEYS = (
     "ollama_url", "keep_alive", "model", "temperature", "num_ctx", "think", "history",
     "embed_model", "embed_batch", "embed_prefix_document", "embed_prefix_query",
@@ -250,9 +250,13 @@ def ask(question, index, system_prompt, args, history=None):
     Renvoie le texte de la réponse."""
     history = history if history is not None else []
 
-    # Une question de suivi ("et pour les enfants ?") ne se comprend pas seule : on la fait
-    # reformuler en question autonome, qui sert ensuite à la recherche ET à la réponse.
+    # Une question de suivi ("et en annuel ?") ne se comprend pas seule : on la fait reformuler
+    # en question autonome pour la RECHERCHE. Le modèle qui répond reçoit la question d'origine
+    # (il voit l'historique et les documents, il est mieux placé pour la comprendre), avec la
+    # reformulation à titre indicatif. L'historique garde la question d'origine : une mauvaise
+    # reformulation ne contamine pas les tours suivants.
     search_query = question
+    interpretation = ""
     if history and args.history > 0 and args.rewrite:
         spinner = Spinner("Reformulation de la question...").start()
         try:
@@ -261,7 +265,8 @@ def ask(question, index, system_prompt, args, history=None):
             spinner.stop()
         if standalone != question:
             print(f"↳ Question comprise : {standalone}\n")
-        question = search_query = standalone
+            interpretation = args.prompts["interpretation"].format(rewritten=standalone)
+        search_query = standalone
     elif history and args.history > 0:
         # Sans reformulation : on cherche avec la question précédente + la nouvelle.
         previous = [m["content"] for m in history if m["role"] == "user"][-1:]
@@ -274,7 +279,8 @@ def ask(question, index, system_prompt, args, history=None):
         spinner.stop()
 
     context = "\n\n".join(f"[source: {c['source']}]\n{c['text']}" for _, c in hits)
-    user_msg = args.prompts["context"].format(context=context, question=question)
+    user_msg = args.prompts["context"].format(
+        context=context, question=question, interpretation=interpretation).strip()
 
     payload = {
         "model": args.model,

@@ -3,3 +3,4 @@ Contexte (extraits de documents, chacun précédé de sa source) :
 {context}
 
 Question : {question}
+{interpretation}
