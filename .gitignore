@@ -1,0 +1,14 @@
+# Documents indexés (données personnelles, non versionnées)
+docs/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Systèmes / éditeurs
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

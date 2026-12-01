@@ -1,0 +1,65 @@
+# Mini RAG local avec Ollama
+
+Un RAG (*Retrieval-Augmented Generation*) minimal en un seul fichier Python, **sans aucune dépendance** : il appelle directement l'API HTTP d'Ollama. Il sert à poser des questions en français sur ses propres fichiers `.txt`, entièrement en local.
+
+## Prérequis
+
+- Python 3.9 ou plus récent
+- [Ollama](https://ollama.com) lancé sur `localhost:11434`
+- Les modèles :
+
+```bash
+ollama pull qwen3.5:9b        # LLM par défaut
+ollama pull nomic-embed-text  # embeddings
+```
+
+## Utilisation
+
+```bash
+# Mode interactif
+python3 rag.py docs instructions.txt
+
+# Une seule question
+python3 rag.py docs instructions.txt -q "Quel est le tarif de l'aquagym ?"
+```
+
+En mode interactif :
+- `/reset` efface la mémoire de conversation ;
+- une ligne vide ou `Ctrl+D` quitte ;
+- `Ctrl+C` interrompt la réponse en cours.
+
+Le dossier `docs/` n'est pas versionné : mets-y tes propres fichiers `.txt` (sous-dossiers acceptés).
+
+## Fonctionnement
+
+1. **Indexation** : lecture récursive des `.txt`, découpage en passages d'environ 1200 caractères qui respectent les paragraphes, chacun tagué `fichier.txt#N`. Le titre du fichier est ajouté devant chaque passage, puis le tout est vectorisé avec `nomic-embed-text` (préfixes `search_document:` / `search_query:`).
+2. **Reformulation** : une question de suivi (« et en annuel ? ») est réécrite en question autonome par un appel LLM séparé, et affichée sous la forme `↳ Question comprise : …`.
+3. **Recherche** : similarité cosinus (produit scalaire entre vecteurs normalisés) et sélection des 5 meilleurs passages.
+4. **Génération** : le prompt système vient de `instructions.txt`. Les passages sont injectés avec leur `[source: …]` dans le dernier message, avec les 4 derniers échanges en mémoire.
+
+Après chaque réponse, le script affiche les sources avec leur score, puis les statistiques : tokens lus, débit en tok/s et temps total.
+
+> Les scores sont des similarités cosinus : seul le classement compte, pas leur valeur absolue.
+
+## Options
+
+| Option | Défaut | Rôle |
+|---|---|---|
+| `-q`, `--question` | — | poser une seule question puis quitter |
+| `--model` | `qwen3.5:9b` | modèle de génération |
+| `--embed-model` | `nomic-embed-text` | modèle d'embeddings |
+| `--top-k` | `5` | nombre de passages injectés |
+| `--chunk-size` | `1200` | taille des passages (caractères) |
+| `--num-ctx` | `8192` | taille de la fenêtre de contexte |
+| `--temperature` | `0.3` | température de génération |
+| `--think` | désactivé | active le mode réflexion du modèle |
+| `--history` | `4` | échanges gardés en mémoire (0 = aucun) |
+| `--no-rewrite` | — | désactive la reformulation des questions de suivi |
+
+## Pistes
+
+- Cache de l'index sur disque
+- Seuil de score pour ne pas injecter de contexte hors sujet
+- Lecture directe des PDF et `.docx`
+- Recherche hybride (BM25 + embeddings) ou reranking
+- Comparaison de modèles (qwen3.5, hermes3, gemma4…)
